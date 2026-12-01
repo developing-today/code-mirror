@@ -8,7 +8,7 @@ rust-version = "1.96"
 publish = false
 
 [workspace.dependencies]
-p2panda-core = { git = "https://github.com/p2panda/p2panda", rev = "da80c05b95269926bf58121cf6a2d3dd5ca41dfc" }
+p2panda-core = { git = "https://github.com/p2panda/p2panda", rev = "5c49a742e348af76040cb8ba7e7568a7d3f0d919" }
 p2panda-auth = { git = "https://github.com/p2panda/p2panda", rev = "5c49a742e348af76040cb8ba7e7568a7d3f0d919" }
 p2panda-encryption = { git = "https://github.com/p2panda/p2panda", rev = "da80c05b95269926bf58121cf6a2d3dd5ca41dfc", features = [
   "data_scheme",
