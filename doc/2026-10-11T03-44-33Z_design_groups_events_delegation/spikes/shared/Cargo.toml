@@ -15,7 +15,7 @@ p2panda-encryption = { git = "https://github.com/p2panda/p2panda", rev = "da80c0
   "message_scheme",
   "test_utils",
 ] }
-p2panda-sync = { git = "https://github.com/p2panda/p2panda", rev = "da80c05b95269926bf58121cf6a2d3dd5ca41dfc" }
+p2panda-sync = { git = "https://github.com/p2panda/p2panda", rev = "5c49a742e348af76040cb8ba7e7568a7d3f0d919" }
 p2panda-store = { git = "https://github.com/p2panda/p2panda", rev = "da80c05b95269926bf58121cf6a2d3dd5ca41dfc" }
 p2panda-stream = { git = "https://github.com/p2panda/p2panda", rev = "5c49a742e348af76040cb8ba7e7568a7d3f0d919" }
 iroh = "1.3.0"
