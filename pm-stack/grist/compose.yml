@@ -25,7 +25,7 @@
 services:
   grist:
     # Grist OSS v1.7.21, image pulled 2026-10-24. Pinned by digest.
-    image: gristlabs/grist-oss@sha256:e0babafceaa711bf29076d56a6e0144d908f64d14a16e51429280ae3abdc806d
+    image: gristlabs/grist-oss@sha256:3050986b72a8d9ea2dc2d580589d5c3a6e1d54743d04814abd0dc3bb63c8249d
     ports:
       - "127.0.0.1:8484:8484"
       - "${PM_STACK_TAILNET_IP:-127.0.0.1}:8484:8484"
