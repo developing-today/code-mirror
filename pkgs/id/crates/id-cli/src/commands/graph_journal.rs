@@ -17,6 +17,8 @@ use id_core::graph::journal::{
     CheckpointTrustPolicy, JournalId, JournalStatus, OpenedJournalEntry, VerificationMode,
     open_entry,
 };
+use id_core::graph::journal_archive::{JournalArchive, verify_archive};
+use id_core::graph::journal_gossip::GossipRecord;
 use id_core::graph::journal_handover::{PrefixPruneTombstone, WitnessHandoverCheckpoint};
 use id_core::graph::journal_reconcile::{ForkResolutionPolicy, JournalForkResolution};
 use id_core::hash_profile::ProfileDispatch;
@@ -181,6 +183,54 @@ pub enum GraphJournalAction {
         #[arg(long)]
         json: bool,
     },
+    /// Write a journal's signed genesis and every stored maintenance record
+    /// (handovers, prune tombstone, writer fences) to one self-contained
+    /// archive file that verifies offline (`IDEA-0687`).
+    ExportArchive {
+        /// Path to the persistent `redb` `GraphJournalStore` file.
+        #[arg(long)]
+        store_path: PathBuf,
+        /// 64-hex-character `raw-blake3-256` journal genesis ID.
+        #[arg(long)]
+        journal_id: String,
+        /// Archive file to write.
+        #[arg(long)]
+        out: PathBuf,
+        /// Emit machine-readable JSON instead of TSV.
+        #[arg(long)]
+        json: bool,
+    },
+    /// Verify a journal archive with nothing but its own contents: the
+    /// genesis, every rotation in epoch order, tombstones and fences
+    /// (`IDEA-0687`). Exits non-zero unless every record verifies.
+    VerifyArchive {
+        /// Archive file written by `export-archive`.
+        #[arg(long)]
+        archive: PathBuf,
+        /// Emit machine-readable JSON instead of TSV.
+        #[arg(long)]
+        json: bool,
+    },
+}
+
+#[derive(Debug, Serialize)]
+struct ArchiveReportJson {
+    journal_id: String,
+    complete: bool,
+    active_witness_epoch: u64,
+    rotations: usize,
+    prunes: usize,
+    pruned_through_seq: Option<u64>,
+    fences: usize,
+    resolutions: usize,
+    unplaced: usize,
+    rejected: Vec<ArchiveRejectionJson>,
+}
+
+#[derive(Debug, Serialize)]
+struct ArchiveRejectionJson {
+    index: usize,
+    reason: String,
 }
 
 #[derive(Debug, Serialize)]
@@ -425,7 +475,117 @@ pub fn run_graph_journal(action: &GraphJournalAction) -> Result<String> {
             trust,
             json,
         } => run_verify_integrity(store_path, journal_id, trust, *json),
+        GraphJournalAction::ExportArchive {
+            store_path,
+            journal_id,
+            out,
+            json,
+        } => run_export_archive(store_path, journal_id, out, *json),
+        GraphJournalAction::VerifyArchive { archive, json } => run_verify_archive(archive, *json),
     }
+}
+
+fn run_export_archive(
+    store_path: &PathBuf,
+    journal_id_hex: &str,
+    out: &PathBuf,
+    json: bool,
+) -> Result<String> {
+    let jid = parse_journal_id(journal_id_hex)?;
+    let store = GraphJournalStore::open(store_path).context("open GraphJournalStore")?;
+    let genesis = store
+        .get_genesis(&jid)?
+        .with_context(|| format!("journal {journal_id_hex} has no genesis in this store"))?;
+    let maint = store.maintenance();
+    let mut records: Vec<GossipRecord> = maint
+        .list_handovers(&jid)?
+        .into_iter()
+        .map(|handover| GossipRecord::Handover(Box::new(handover)))
+        .collect();
+    if let Some((tombstone, _report)) = maint.get_prune_tombstone(&jid)? {
+        records.push(GossipRecord::Prune(Box::new(tombstone)));
+    }
+    records.extend(maint.list_writer_fences(&jid)?.into_iter().map(GossipRecord::Fence));
+    let archive = JournalArchive {
+        genesis: genesis.envelope,
+        records,
+    };
+    let bytes = archive.encode().context("encode journal archive")?;
+    fs::write(out, &bytes).with_context(|| format!("write archive {}", out.display()))?;
+    if json {
+        return Ok(format!(
+            "{}\n",
+            serde_json::to_string_pretty(&serde_json::json!({
+                "journal_id": env_hex(&jid),
+                "records": archive.records.len(),
+                "bytes": bytes.len(),
+            }))?
+        ));
+    }
+    let mut text = String::new();
+    let _ = writeln!(text, "journal_id\t{}", plain_field(&env_hex(&jid)));
+    let _ = writeln!(text, "records\t{}", archive.records.len());
+    let _ = writeln!(text, "bytes\t{}", bytes.len());
+    Ok(text)
+}
+
+fn run_verify_archive(archive_path: &PathBuf, json: bool) -> Result<String> {
+    let bytes = fs::read(archive_path)
+        .with_context(|| format!("read archive {}", archive_path.display()))?;
+    let archive = JournalArchive::decode(&bytes).context("decode journal archive")?;
+    let report = verify_archive(&archive, None).context("verify journal archive")?;
+    let rendered = ArchiveReportJson {
+        journal_id: env_hex(&report.journal_id),
+        complete: report.is_complete(),
+        active_witness_epoch: report.active_epoch,
+        rotations: report.rotations,
+        prunes: report.prunes,
+        pruned_through_seq: report.pruned_through_seq,
+        fences: report.fences,
+        resolutions: report.resolutions,
+        unplaced: report.unplaced,
+        rejected: report
+            .rejected
+            .iter()
+            .map(|(index, reason)| ArchiveRejectionJson {
+                index: *index,
+                reason: reason.clone(),
+            })
+            .collect(),
+    };
+    let text = if json {
+        format!("{}\n", serde_json::to_string_pretty(&rendered)?)
+    } else {
+        let mut text = String::new();
+        let _ = writeln!(text, "journal_id\t{}", plain_field(&rendered.journal_id));
+        let _ = writeln!(text, "complete\t{}", rendered.complete);
+        let _ = writeln!(text, "active_witness_epoch\t{}", rendered.active_witness_epoch);
+        let _ = writeln!(text, "rotations\t{}", rendered.rotations);
+        let _ = writeln!(text, "prunes\t{}", rendered.prunes);
+        let _ = writeln!(
+            text,
+            "pruned_through_seq\t{}",
+            rendered
+                .pruned_through_seq
+                .map_or_else(|| "none".to_owned(), |seq| seq.to_string())
+        );
+        let _ = writeln!(text, "fences\t{}", rendered.fences);
+        let _ = writeln!(text, "resolutions\t{}", rendered.resolutions);
+        let _ = writeln!(text, "unplaced\t{}", rendered.unplaced);
+        for rejection in &rendered.rejected {
+            let _ = writeln!(
+                text,
+                "rejected\t{}\t{}",
+                rejection.index,
+                plain_field(&rejection.reason)
+            );
+        }
+        text
+    };
+    if !rendered.complete {
+        bail!("{text}journal archive does not fully verify");
+    }
+    Ok(text)
 }
 
 fn run_status(
@@ -1186,6 +1346,40 @@ mod tests {
         assert_eq!(verify_val["status"], "clean");
         assert_eq!(verify_val["head_seq"], 5);
         assert!(verify_val["fork_seq"].is_null());
+
+        // IDEA-0687: the maintenance history exports to one archive that
+        // verifies offline, and a damaged archive does not.
+        let archive_path = dir.path().join("journal.idjarc");
+        let export_out = run_graph_journal(&GraphJournalAction::ExportArchive {
+            store_path: store_path.clone(),
+            journal_id: jid_hex.clone(),
+            out: archive_path.clone(),
+            json: false,
+        })
+        .unwrap();
+        assert!(export_out.contains("records\t3"), "{export_out}");
+        let archive_out = run_graph_journal(&GraphJournalAction::VerifyArchive {
+            archive: archive_path.clone(),
+            json: true,
+        })
+        .unwrap();
+        let archive_val: serde_json::Value = serde_json::from_str(&archive_out).unwrap();
+        assert_eq!(archive_val["complete"], true);
+        assert_eq!(archive_val["active_witness_epoch"], 1);
+        assert_eq!(archive_val["rotations"], 1);
+        assert_eq!(archive_val["pruned_through_seq"], 2);
+        assert_eq!(archive_val["fences"], 1);
+        let mut damaged = std::fs::read(&archive_path).unwrap();
+        let last = damaged.len() - 1;
+        damaged[last] ^= 0xFF;
+        std::fs::write(&archive_path, &damaged).unwrap();
+        assert!(
+            run_graph_journal(&GraphJournalAction::VerifyArchive {
+                archive: archive_path,
+                json: false,
+            })
+            .is_err()
+        );
 
         let status_tsv = run_graph_journal(&GraphJournalAction::Status {
             store_path,
