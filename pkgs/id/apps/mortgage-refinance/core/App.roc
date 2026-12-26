@@ -77,7 +77,7 @@ undo_available : Model -> Bool
 undo_available = |model| {
     if List.is_empty(model.undo_stack) or last_or_empty(model.history) == "quit" {
         Bool.False
-    } else if undo_fee(last_or_empty(model.history)) {
+    } else if undo_fee(undone_command(model.history)) {
         replay_history(model.seed, last_or_empty(model.undo_stack)).score >= 15
     } else {
         Bool.True
@@ -208,7 +208,7 @@ apply = |model, words| {
         { ..fail_notice(model, "Quitting a challenge cannot be undone; type challenge for a fresh run."), command: model.command }
     } else if cmd == "undo" and !(List.is_empty(model.undo_stack)) {
         base = replay_history(model.seed, last_or_empty(model.undo_stack))
-        fee = undo_fee(last_or_empty(model.history))
+        fee = undo_fee(undone_command(model.history))
         if fee and base.score < 15 {
             { ..fail_notice(model, "Undoing an information-revealing move costs 15 points and you cannot cover it; finish the level or type challenge for a fresh run."), command: model.command }
         } else {
@@ -233,6 +233,21 @@ apply = |model, words| {
 ## probed trap, or stepping back from a level just seen (next /
 ## challenge, which would reopen the calculator as an oracle) cannot
 ## be taken back for free; other undos are free.
+## The command an undo takes back: the newest one in the history that an
+## earlier undo has not already taken back. After `challenge`, `pick 2`,
+## `undo`, the next undo takes back `challenge`, not the undo.
+undone_command : List(Str) -> Str
+undone_command = |history| {
+    live = List.fold(history, [], |stack, entry| {
+        if entry == "undo" { List.drop_last(stack, 1) } else { List.append(stack, entry) }
+    })
+    last_or_empty(live)
+}
+
+expect undone_command(["challenge", "pick 2", "undo"]) == "challenge"
+expect undone_command(["challenge", "pick 2"]) == "pick 2"
+expect undone_command(["challenge", "pick 1", "next", "undo", "undo"]) == "challenge"
+
 undo_fee : Str -> Bool
 undo_fee = |undone| undone == "hint" or undone == "keep" or undone == "next" or undone == "challenge" or Str.starts_with(undone, "pick ")
 
@@ -349,7 +364,7 @@ clean_word = |word| {
 
 undo_cmd : Model, Model, Bool -> Model
 undo_cmd = |model, base, fee| {
-    undone = last_or_empty(model.history)
+    undone = undone_command(model.history)
     score = if fee { base.score - 15 } else { base.score }
     fee_text = if fee { " (-15 info fee)" } else { "" }
     message = if base.level == 0 {
@@ -439,7 +454,7 @@ replay_step = |acc, segment| {
         { ..acc, model: { ..fail_notice(model, "Quitting a challenge cannot be undone; type challenge for a fresh run."), command: model.command } }
     } else if cmd == "undo" and !(List.is_empty(model.undo_stack)) {
         base = last_model(acc.stack, model)
-        fee = undo_fee(last_or_empty(model.history))
+        fee = undo_fee(undone_command(model.history))
         if fee and base.score < 15 {
             { ..acc, model: { ..fail_notice(model, "Undoing an information-revealing move costs 15 points and you cannot cover it; finish the level or type challenge for a fresh run."), command: model.command } }
         } else {
