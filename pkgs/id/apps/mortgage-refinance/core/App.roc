@@ -1133,7 +1133,7 @@ restore = |text| {
 
 valid_snapshot : List(Str) -> Bool
 valid_snapshot = |segments| {
-    folded = List.fold(segments, { index: 0, ok: Bool.True }, |acc, segment| {
+    folded = List.fold(segments, { index: 0.U64, ok: Bool.True }, |acc, segment| {
         ok = if acc.index == 0 {
             segment == "v2" or segment == "v3"
         } else if acc.index == 1 and List.get(segments, 0) == Ok("v3") {
